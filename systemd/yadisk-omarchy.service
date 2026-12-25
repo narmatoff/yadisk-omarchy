@@ -1,0 +1,18 @@
+[Unit]
+Description=Compare KeePassXC copies on Yandex Disk
+ConditionPathExists=%h/.config/yadisk-omarchy/profile.json
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/yadisk-omarchy worker
+TimeoutStartSec=6min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/yadisk-omarchy -%h/.local/share/yadisk-omarchy/vault %h/.local/state/yadisk-omarchy
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the vault after a save or atomic replacement
+
+[Path]
+PathChanged=%h/.local/share/yadisk-omarchy/vault
+Unit=yadisk-omarchy.service
+
+[Install]
+WantedBy=default.target

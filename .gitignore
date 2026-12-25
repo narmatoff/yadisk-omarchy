@@ -1,0 +1,27 @@
+__pycache__/
+*.py[cod]
+*.[kK][dD][bB]*
+*.key*
+*.pem
+*.env*
+*.conf*
+*.bak
+*.tmp
+*.log
+*.secret
+*.token
+.state/
+backups/
+conflicts/
+profile.json
+state.json
+status.json
+*.env
+*.[kK][eE][yY]*
+*.backup
+secrets/
+*.p12
+*.pfx
+
+# Local acceptance log, not part of the plugin distribution
+/TESTING.md

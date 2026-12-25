@@ -1,0 +1,212 @@
+"""One writer. A failed or uncertain transfer never advances the baseline."""
+from dataclasses import asdict, dataclass
+import os
+import re
+import subprocess
+import time
+
+from .access import Problem, private
+from .domain import Action, after_merge, decide
+from .files import Archive, atomic, digest, exclusive, read_json, read_vault, vault_folder, write_json
+
+
+def editor_open():
+    try:
+        result = subprocess.run(['/usr/bin/pgrep', '-u', str(os.getuid()), '-x',
+                                 'keepassxc|keepassxc-cli'],
+                                capture_output=True, timeout=3)
+        return result.returncode != 1
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
+@dataclass
+class History:
+    identity: str
+    base: str | None = None
+    last: int = 0
+    pair: str = ''
+    paused: bool = False
+    missing: bool = False
+
+    @classmethod
+    def load(cls, path, identity):
+        if not os.path.lexists(path):
+            return cls(identity)
+        try:
+            data = read_json(path)
+            if set(data) != set(cls.__dataclass_fields__):
+                raise Problem('unsafe')
+            h = cls(**data)
+            if (h.identity != identity or not isinstance(h.last, int)
+                    or type(h.paused) is not bool or type(h.missing) is not bool
+                    or (h.pair != '' and not re.fullmatch('[0-9a-f]{32}', h.pair))
+                    or (h.base is not None and not re.fullmatch('[0-9a-f]{64}', h.base))):
+                raise Problem('unsafe')
+            return h
+        except (TypeError, ValueError):
+            raise Problem('unsafe') from None
+
+
+class Sync:
+    def __init__(self, root, local, disk, *, opened=editor_open, notify=None,
+                 shared=None, binding=None, trial=None):
+        self.root = private(root)
+        self.local = local
+        self.disk = disk
+        self.archive = Archive(root)
+        self.identity = digest((str(local) + '\0' + disk.remote).encode())
+        self.history = root / 'state.json'
+        self.shared = shared or root
+        self.binding = binding
+        self.trial = trial
+        self.status = self.shared / 'status.json'
+        self.opened = opened
+        self.notify = notify
+
+    def save(self):
+        write_json(self.history, asdict(self.h))
+
+    def check_binding(self):
+        if self.binding and read_json(self.binding[0]) != self.binding[1]:
+            raise Problem('changed')
+
+    def run(self, command='sync'):
+        with exclusive(self.shared, wait=command == 'pause'):
+            self.check_binding()
+            self.h = History(self.identity)
+            try:
+                self.previous = read_json(self.status).get('code')
+            except (OSError, ValueError, Problem):
+                self.previous = None
+            try:
+                self.h = History.load(self.history, self.identity)
+                code = self.execute(command)
+            except Problem as e:
+                code = str(e)
+            except (OSError, ValueError):
+                code = 'io'
+            self.publish(code)
+            return code
+
+    def publish(self, code):
+        summary = dict(code=code, last=self.h.last, paused=self.h.paused,
+                       conflict=bool(self.h.pair), missing=self.h.missing)
+        if self.trial is not None:
+            summary['demo'] = self.trial
+        write_json(self.status, summary)
+        if (self.notify and code != self.previous and
+                code not in ('ok', 'paused', 'changed', 'busy', 'ready', 'checking')):
+            self.notify(code)
+
+    def execute(self, command):
+        h = self.h
+        if command == 'pause':
+            h.paused = True
+            self.save()
+            return 'conflict' if h.pair else 'paused'
+        if h.pair and command != 'merge':
+            return 'conflict'
+        if command == 'merge' and not h.pair:
+            return 'no_merge'
+        if h.missing and command not in ('resume', 'merge'):
+            return 'missing'
+        if h.paused and command not in ('resume', 'merge'):
+            return 'paused'
+        if command == 'resume':
+            h.paused = False
+            if h.missing:
+                h.base = None  # restored copies must match or be merged explicitly
+            self.save()
+        self.publish('checking')
+        # Never initialize a missing local file from a normal background tick.
+        for _ in range(2):
+            try:
+                return self.once(command)
+            except Problem as e:
+                if str(e) != 'changed' or command == 'merge':
+                    raise
+        return 'changed'
+
+    def once(self, command):
+        h = self.h
+        if self.trial is False and self.local.parent.exists():
+            vault_folder(self.local.parent)
+        local = read_vault(self.local)
+        remote = self.disk.read()
+        left, right = digest(local), digest(remote)
+        if command == 'merge':
+            folder = self.root / 'conflicts' / h.pair
+            old_local, old_remote = (read_vault(folder / name) for name in ('local.kdbx', 'disk.kdbx'))
+            if old_local is None or old_remote is None:
+                raise Problem('unsafe')
+            action = after_merge(digest(old_local), digest(old_remote), left, right)
+            if action is Action.CONFLICT and old_remote == remote:
+                return 'no_merge'
+        else:
+            action = decide(h.base, left, right, first=command == 'init' and not h.missing,
+                            opened=self.opened() if left != right else False)
+        if read_vault(self.local) != local:
+            raise Problem('changed')
+        if action is Action.MISSING:
+            if not h.missing:
+                if (local is not None or remote is not None):
+                    self.archive.snapshot(local if local is not None else remote)
+                h.missing = True
+                self.save()
+            return 'missing'
+        if action is Action.CONFLICT:
+            h.pair = self.archive.conflict(local, remote)
+            h.missing = False
+            self.save()
+            return 'conflict'
+        if action is Action.WAIT:
+            if read_vault(self.archive.pending) != remote:
+                atomic(self.archive.pending, remote)
+            return 'waiting'
+        if action is Action.MATCH:
+            return self.common(left)
+        if command == 'init' and action is Action.PUSH:
+            raise Problem('unsafe')
+        outgoing = action is Action.PUSH
+        previous = remote if outgoing else local
+        if previous is not None:
+            self.archive.snapshot(previous)
+        latest = self.disk.read()
+        if latest != remote and command == 'merge' and latest is not None:
+            h.pair = self.archive.conflict(local, latest)
+            self.save()
+            return 'conflict'
+        if latest != remote or read_vault(self.local) != local:
+            raise Problem('changed')
+        if outgoing:
+            self.disk.write(local)
+            expected = local
+        else:
+            def guard():
+                if self.opened():
+                    raise Problem('changed')
+                if read_vault(self.local) != local:
+                    raise Problem('changed')
+            atomic(self.local, remote, create=action is Action.CREATE, check=guard, vault=True)
+            expected = remote
+        observed = self.disk.read()
+        current = read_vault(self.local)
+        if observed != expected or current != expected:
+            if observed is not None and current is not None and observed != current and observed != expected:
+                h.pair = self.archive.conflict(current, observed)
+                self.save()
+                return 'conflict'
+            # A further local save during an upload is safe to retry only when
+            # the cloud holds exactly the snapshot we just sent.
+            if outgoing and observed == expected and current is not None and not h.pair:
+                h.base = digest(expected)
+                self.save()
+            raise Problem('changed')
+        return self.common(digest(expected))
+
+    def common(self, version):
+        self.h = History(self.identity, base=version, last=int(time.time()))
+        self.save()
+        self.archive.pending.unlink(missing_ok=True)
+        return 'ok'
