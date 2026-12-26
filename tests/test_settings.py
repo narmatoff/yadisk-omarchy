@@ -140,6 +140,15 @@ class SettingsTest(unittest.TestCase):
             self.check()
         self.assertEqual(profiles.current(), self.original)
 
+    def test_unfinished_upload_blocks_switching_profiles(self):
+        old = profiles.engine_for(profiles.current())
+        write_json(old.archive.upload, {})
+        with self.assertRaisesRegex(Problem, 'contended'):
+            self.check()
+        self.assertEqual(profiles.current(), self.original)
+        self.assertFalse(self.read.called)
+        self.assertFalse(self.control.called)
+
     def test_detached_local_folder_stops_sync(self):
         self.apply(self.check())
         self.folder.rename(self.home / 'offline')

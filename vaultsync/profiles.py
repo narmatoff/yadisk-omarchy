@@ -15,6 +15,7 @@ TRIAL = CONFIG / 'trial.json'
 NAMES = CONFIG / 'names.json'
 ACCOUNTS = CONFIG / 'accounts'
 DEFAULT = 'default'
+LISTING_LIMIT = 16 * 1024 * 1024
 
 
 def connection(key):
@@ -58,9 +59,8 @@ def browse(key, directory):
     disk = Disk(probe, connection(key))
     raw = disk.run(['lsjson', 'ya:' + directory, '--max-depth', '1',
                     '--no-mimetype', '--no-modtime', '--filter', '+ */',
-                    '--filter', '+ *.[kK][dD][bB][xX]', '--filter', '- **'])
-    if len(raw) > 16 * 1024 * 1024:
-        raise Problem('too_many')
+                    '--filter', '+ *.[kK][dD][bB][xX]', '--filter', '- **'],
+                   stdout_limit=LISTING_LIMIT)
     items = []
     for obj in json.loads(raw):
         name = obj.get('Name')

@@ -49,6 +49,9 @@ class Integrations(unittest.TestCase):
         check_config(config)
         self.assertNotIn(b'type = local', config.read_bytes())
         disk = Disk('Диск/Учебная база.kdbx', config, password_command)
+        # The real plugin refuses non-Yandex backends. Use local only for this fixture.
+        self.assertRaisesRegex(Problem, 'unsafe', disk.require_yandex)
+        disk.require_yandex = lambda: None
         sync = Sync(self.root / 'state', self.local, disk, opened=lambda: False)
         self.assertEqual(sync.run('init'), 'ok')
         keepass(self.password, 'add', '-q', '-g', self.local, 'alpha')

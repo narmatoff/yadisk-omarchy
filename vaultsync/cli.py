@@ -129,7 +129,8 @@ def run(action):
         # A failed unit indicates that the worker itself could not run.
         return 0
     if action in ('open', 'sync'):
-        control('start', ENGINE)
+        # Waiting for a checked publish can take the full six-minute unit timeout.
+        control('start', ENGINE, timeout=390)
         code = status()['code']
         if action == 'sync':
             return int(code != 'ok')

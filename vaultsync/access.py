@@ -2,9 +2,11 @@
 import os
 from pathlib import Path
 import secrets
+import selectors
 import stat
 import subprocess
 import tempfile
+import time
 
 HOME = Path.home()
 APP = 'yadisk-omarchy'
@@ -61,7 +63,37 @@ def check_config(path):
             raise Problem('auth')
 
 
-def run_rclone(config, args, *, data=b'', timeout=85, lookup=LOOKUP, browser_dir=None):
+def bounded_output(cmd, env, timeout, limit):
+    """Drain both pipes concurrently. Stop the producer at the first excess byte."""
+    deadline = time.monotonic() + timeout
+    out, err = bytearray(), bytearray()
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=env) as proc, selectors.DefaultSelector() as pipes:
+        try:
+            pipes.register(proc.stdout, selectors.EVENT_READ, (out, limit, 'too_many'))
+            pipes.register(proc.stderr, selectors.EVENT_READ, (err, 64 * 1024, 'io'))
+            while pipes.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not (events := pipes.select(remaining)):
+                    raise Problem('offline')
+                for key, _ in events:
+                    buffer, cap, failure = key.data
+                    chunk = os.read(key.fd, min(65536, cap - len(buffer) + 1))
+                    if not chunk:
+                        pipes.unregister(key.fd)
+                    elif len(buffer) + len(chunk) > cap:
+                        raise Problem(failure)
+                    else:
+                        buffer.extend(chunk)
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(cmd, code, out, err)
+        finally:
+            if proc.poll() is None:
+                proc.kill()  # Popen.__exit__ closes the pipes and reaps the child.
+
+
+def run_rclone(config, args, *, data=b'', timeout=85, lookup=LOOKUP, browser_dir=None,
+               stdout_limit=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith('RCLONE_')}
     if browser_dir:
         env['PATH'] = str(browser_dir) + os.pathsep + env.get('PATH', os.defpath)
@@ -69,6 +101,10 @@ def run_rclone(config, args, *, data=b'', timeout=85, lookup=LOOKUP, browser_dir
            '--ask-password=false', '--retries=1', '--low-level-retries=1',
            '--contimeout=10s', '--timeout=30s', '--log-level=ERROR', *args]
     try:
+        if stdout_limit is not None:
+            if data:
+                raise ValueError('Bounded commands take no input')
+            return bounded_output(cmd, env, timeout, stdout_limit)
         return subprocess.run(cmd, input=data, capture_output=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise Problem('offline') from None

@@ -8,6 +8,7 @@ import time
 from .access import Problem, private
 from .domain import Action, after_merge, decide
 from .files import Archive, atomic, digest, exclusive, read_json, read_vault, vault_folder, write_json
+from .upload import CloudChanged
 
 
 def editor_open():
@@ -81,7 +82,16 @@ class Sync:
                 self.previous = None
             try:
                 self.h = History.load(self.history, self.identity)
-                code = self.execute(command)
+                try:
+                    code = self.execute(command)
+                except CloudChanged as change:
+                    local = read_vault(self.local)
+                    if local is None:
+                        self.archive.snapshot(change.version)
+                        self.h.missing = True
+                        self.save()
+                        raise Problem('missing')
+                    code = self.conflict(local, change.version)
             except Problem as e:
                 code = str(e)
             except (OSError, ValueError):
@@ -105,6 +115,8 @@ class Sync:
             h.paused = True
             self.save()
             return 'conflict' if h.pair else 'paused'
+        if os.path.lexists(self.archive.upload) and (not h.paused or command in ('resume', 'merge')):
+            self.disk.recover(self.archive)
         if h.pair and command != 'merge':
             return 'conflict'
         if command == 'merge' and not h.pair:
@@ -156,10 +168,7 @@ class Sync:
                 self.save()
             return 'missing'
         if action is Action.CONFLICT:
-            h.pair = self.archive.conflict(local, remote)
-            h.missing = False
-            self.save()
-            return 'conflict'
+            return self.conflict(local, remote)
         if action is Action.WAIT:
             if read_vault(self.archive.pending) != remote:
                 atomic(self.archive.pending, remote)
@@ -174,13 +183,11 @@ class Sync:
             self.archive.snapshot(previous)
         latest = self.disk.read()
         if latest != remote and command == 'merge' and latest is not None:
-            h.pair = self.archive.conflict(local, latest)
-            self.save()
-            return 'conflict'
+            return self.conflict(local, latest)
         if latest != remote or read_vault(self.local) != local:
             raise Problem('changed')
         if outgoing:
-            self.disk.write(local)
+            observed = self.disk.write(local, expected=remote, archive=self.archive)
             expected = local
         else:
             def guard():
@@ -190,13 +197,11 @@ class Sync:
                     raise Problem('changed')
             atomic(self.local, remote, create=action is Action.CREATE, check=guard, vault=True)
             expected = remote
-        observed = self.disk.read()
+            observed = self.disk.read()
         current = read_vault(self.local)
         if observed != expected or current != expected:
             if observed is not None and current is not None and observed != current and observed != expected:
-                h.pair = self.archive.conflict(current, observed)
-                self.save()
-                return 'conflict'
+                return self.conflict(current, observed)
             # A further local save during an upload is safe to retry only when
             # the cloud holds exactly the snapshot we just sent.
             if outgoing and observed == expected and current is not None and not h.pair:
@@ -204,6 +209,12 @@ class Sync:
                 self.save()
             raise Problem('changed')
         return self.common(digest(expected))
+
+    def conflict(self, local, remote):
+        self.h.pair = self.archive.conflict(local, remote)
+        self.h.missing = False
+        self.save()
+        return 'conflict'
 
     def common(self, version):
         self.h = History(self.identity, base=version, last=int(time.time()))

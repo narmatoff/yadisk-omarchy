@@ -26,7 +26,7 @@ Panel {
       return item && known.includes(item.code) ? item : {}
     } catch (_) { return {} }
   }
-  readonly property bool installed: helperVersion.text.trim() === "0.2.1"
+  readonly property bool installed: helperVersion.text.trim() === "0.2.2"
   property bool installError: false
   readonly property string code: !installed ? "ready" : snapshot.code || "ready"
   readonly property bool conflict: snapshot.conflict === true || code === "conflict"

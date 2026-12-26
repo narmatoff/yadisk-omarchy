@@ -25,9 +25,12 @@ class MemoryDisk:
         self.reads += 1
         return self.data if self.data is None else validate(self.data)
 
-    def write(self, data):
+    def write(self, data, *, expected, archive):
+        if self.data != expected:
+            raise Problem('changed')
         self.count += 1
         self.data = data
+        return self.read()
 
 
 class Suite(unittest.TestCase):
@@ -242,8 +245,8 @@ class Suite(unittest.TestCase):
         atomic(self.file, self.b)
         original = self.disk.write
 
-        def lost_reply(data):
-            original(data)
+        def lost_reply(data, **options):
+            original(data, **options)
             raise Problem('offline')
 
         with patch.object(self.disk, 'write', side_effect=lost_reply):
@@ -321,9 +324,10 @@ class Suite(unittest.TestCase):
         atomic(self.file, self.b)
         original = self.disk.write
 
-        def save(data):
-            original(data)
+        def save(data, **options):
+            result = original(data, **options)
             atomic(self.file, self.c)
+            return result
 
         with patch.object(self.disk, 'write', side_effect=save):
             self.assertEqual(self.engine.run(), 'ok')

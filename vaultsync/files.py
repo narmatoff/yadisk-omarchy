@@ -155,6 +155,7 @@ class Archive:
     def __init__(self, root):
         self.root = private(root)
         self.pending = self.root / 'incoming.kdbx'
+        self.upload = self.root / 'upload.json'
 
     def snapshot(self, data):
         folder = private(self.root / 'backups')

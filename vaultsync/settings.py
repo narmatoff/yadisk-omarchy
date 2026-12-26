@@ -18,8 +18,8 @@ WATCH = UNITS / (APP + '.path.d') / '50-selected-vault.conf'
 WRITABLE = UNITS / (APP + '.service.d') / '50-selected-vault.conf'
 
 
-def control(*args):
-    subprocess.run(['/usr/bin/systemctl', '--user', *args], capture_output=True, check=True, timeout=40)
+def control(*args, timeout=40):
+    subprocess.run(['/usr/bin/systemctl', '--user', *args], capture_output=True, check=True, timeout=timeout)
 
 
 def watch_config(p):
@@ -51,6 +51,9 @@ def inspect(p, active):
     if not p or p == active:
         raise Problem('unchanged')
     engine = engine_for(p)
+    if (os.path.lexists(engine.archive.upload)
+            or (active and os.path.lexists(engine_for(active).archive.upload))):
+        raise Problem('contended')
     history = History.load(engine.history, engine.identity)
     local = read_vault(engine.local)
     if local is None and (history.base or history.pair or history.missing):

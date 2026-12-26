@@ -48,6 +48,12 @@ def run():
     def add(path, name):
         keepass(password, 'add', '-q', '-g', path, name)
 
+    def edit_other(path, name):
+        before = read_vault(path)
+        add(path, name)
+        engine.archive.snapshot(before)
+        disk.write(read_vault(path), expected=before, archive=engine.archive)
+
     check_control()
     require(disk.read() == read_vault(seed))
     with tempfile.TemporaryDirectory(dir=seed.parent) as d:
@@ -57,8 +63,7 @@ def run():
         atomic(other, disk.read())
         require(keepass(password, 'ls', '-q', other).splitlines().count(b'Laptop') == 1)
         print('upload verified', flush=True)
-        add(other, 'Phone')
-        disk.write(read_vault(other))
+        edit_other(other, 'Phone')
         engine.opened = lambda: True
         before = read_vault(local)
         step('sync', 'waiting')
@@ -67,9 +72,8 @@ def run():
         step('sync', 'ok')
         require(read_vault(local) == read_vault(other))
         print('download verified', flush=True)
-        add(other, 'CloudEdit')
         add(local, 'LocalEdit')
-        disk.write(read_vault(other))
+        edit_other(other, 'CloudEdit')
         step('sync', 'conflict')
         step('resume', 'conflict')
         pair = STATE / 'conflicts' / engine.h.pair
