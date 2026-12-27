@@ -11,6 +11,7 @@ import time
 
 from . import APP, Problem
 from .keyring import KEY, keyring_session
+from .network import NetworkError
 
 HOME = Path.home()
 CONFIG = HOME / '.config' / APP
@@ -60,7 +61,7 @@ def bounded_output(cmd, env, timeout, limit, *, pass_fds=()):
             while pipes.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not (events := pipes.select(remaining)):
-                    raise Problem('offline')
+                    raise NetworkError('timeout')
                 for key, _ in events:
                     buffer, cap, failure = key.data
                     chunk = os.read(key.fd, min(65536, cap - len(buffer) + 1))
@@ -111,7 +112,7 @@ def run_rclone(config, args, *, data=b'', timeout=85, browser_dir=None, stdout_l
             return subprocess.run(cmd, input=data, capture_output=True, timeout=timeout,
                                   env=env, pass_fds=(fd,))
         except subprocess.TimeoutExpired:
-            raise Problem('offline') from None
+            raise NetworkError('timeout') from None
         finally:
             # An in-flight move may have succeeded despite an owner change.
             # Leave the durable journal for a fresh session to inspect.

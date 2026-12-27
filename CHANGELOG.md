@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.1
+
+- If a read fails during a temporary network outage, the helper waits three seconds and retries it once before warning. The retry never replays an upload, move or deletion.
+- The widget shows the network failure category in English or Russian. The user service logs only fixed operation, reason and result labels so a transient failure can be investigated after recovery. See the [English](README.md#network-failures) and [Russian](docs/README.ru.md#если-диск-недоступен) instructions.
+
 ## 0.3.0
 
 ### Upgrading from 0.2.x

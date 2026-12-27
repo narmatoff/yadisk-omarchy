@@ -28,9 +28,12 @@ Panel {
       return item && known.includes(item.code) ? item : {}
     } catch (_) { return {} }
   }
-  readonly property bool installed: helperVersion.text.trim() === "0.3.0"
+  readonly property bool installed: helperVersion.text.trim() === "0.3.1"
   property bool installError: false
   readonly property string code: !installed ? "ready" : snapshot.code || "ready"
+  readonly property string networkHint: code === "offline"
+    && ["timeout", "dns", "connection", "server", "rate_limit", "tls", "unknown"].includes(snapshot.network_reason)
+    ? strings.t("network_" + snapshot.network_reason) : ""
   readonly property bool accessFailed: accessErrors.includes(code)
   readonly property string nextCheck: accessFailed && Number.isSafeInteger(snapshot.retry_at)
     && snapshot.retry_at > 0 && snapshot.retry_at < 4102444800
@@ -186,6 +189,10 @@ Panel {
               text: strings.t(!root.installed ? (installer.running ? "installing" : "helperMissing") : root.code)
               color: root.warning ? Commons.Color.urgent : Commons.Color.accent
               font.bold: true
+            }
+            Label {
+              visible: !!root.networkHint
+              text: root.networkHint
             }
             Label {
               visible: !root.installed

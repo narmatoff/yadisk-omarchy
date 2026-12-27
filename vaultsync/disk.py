@@ -7,6 +7,7 @@ import re
 from .access import ACCOUNT, Problem, check_config, run_rclone
 from .keyring import keyring_session
 from .files import LIMIT, validate
+from .network import NetworkError, classify, request
 from .upload import Upload
 
 
@@ -24,30 +25,37 @@ class Disk:
         self.config = config
 
     def run(self, args, data=b'', *, allow_missing=False, stdout_limit=None):
+        return request(args[0], lambda: self._request(args, data, allow_missing, stdout_limit))
+
+    def _request(self, args, data, allow_missing, stdout_limit):
         if not self.config.exists():
             raise Problem('config_error')
         check_config(self.config)
         res = run_rclone(self.config, args, data=data, stdout_limit=stdout_limit)
         if res.returncode == 0:
             return res.stdout
-        err = res.stderr.lower()
+        # Ignore download URLs, including query strings that happen to
+        # contain status numbers or words such as "locked" or "token".
+        err = re.sub(rb'https?://[^\s"]+', b'', res.stderr.lower())
+        codes = set(re.findall(rb'(?:^|\s|\b(?:status|code|http)[" :=]+)([45]\d\d)\b', err))
         if any(word in err for word in (b'password-command', b'config password', b'decrypt',
                                        b'configuration encryption', b'config file')):
             raise Problem('config_error')
-        # Identifiers and download URLs may contain digits or "token" even
-        # when the only error was a network timeout.
-        if (re.search(rb'\b(?:401|403)\b', err)
+        if (codes & {b'401', b'403'}
                 or any(word in err for word in (b'unauthorized', b'forbidden', b'authenticat',
                                                 b'permission denied', b'invalid_grant', b'invalid_token',
-                                                b'invalid token', b'token expired', b'fetch token'))):
+                                                b'invalid token', b'token expired'))):
             raise Problem('auth')
         if allow_missing and res.returncode in (3, 4):
             return None
-        if re.search(rb'\b(?:409|423)\b', err) or b'conflict' in err or b'locked' in err:
+        if codes & {b'409', b'423'} or b'conflict' in err or b'locked' in err:
             raise Problem('contended')
-        if re.search(rb'\b507\b', err) or b'quota' in err or b'no space' in err:
+        if b'507' in codes or b'quota' in err or b'no space' in err:
             raise Problem('io')
-        raise Problem('offline')
+        reason = classify(err, codes)
+        if reason == 'unknown' and b'fetch token' in err:
+            raise Problem('auth')
+        raise NetworkError(reason)
 
     def info(self, path=None):
         path = self.remote if path is None else path

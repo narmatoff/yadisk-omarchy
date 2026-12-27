@@ -1,6 +1,6 @@
 # KeePassXC · Yandex Disk for Omarchy
 
-[Русская инструкция](docs/README.ru.md) · [0.3.0 release notes](CHANGELOG.md) · [MIT license](LICENSE)
+[Русская инструкция](docs/README.ru.md) · [Release notes](CHANGELOG.md) · [MIT license](LICENSE)
 
 Sync one encrypted KeePassXC database with an existing file on Yandex Disk. Choose the account, the remote `.kdbx` and a local folder from the Omarchy bar. Use **Check and open** before editing. After saving, wait for **Copies match** and a fresh timestamp before switching devices.
 
@@ -44,6 +44,18 @@ Use the bar widget or open **Apps** with **Super + Alt + Space** and search for 
 - **Merge both copies** means both versions have been archived and writes are paused. Choose **Show both copies**. Open the current local database, merge the archived `disk.kdbx` using KeePassXC, review changes and deletions, and save. Choose **Send merged vault**. If Disk has changed again, the helper preserves the new pair.
 - **File missing** stops transfers. Restore the missing copy from a verified source before resuming. Deletions do not propagate.
 - **Offline** allows opening the local copy with a warning. A successful byte comparison verifies transfer integrity. Only KeePassXC can authenticate and open a vault.
+
+## Network failures
+
+During a comparison, the helper waits three seconds and retries one failed metadata request or download after a timeout, DNS failure, connection loss or server error. The widget stays in **Checking copies**. There is one extra request per comparison, including recovery. Uploads, moves and deletions never get this automatic retry. Rate limits, certificate failures and unrecognized errors go straight to the normal warning.
+
+If the comparison fails, the widget shows a short reason and keeps the last successful comparison time. `yadisk-omarchy status` includes `network_reason` while offline. To inspect recent network events even after recovery, run
+
+```bash
+journalctl --user -u yadisk-omarchy.service --since today --no-hostname --no-pager -g '^network '
+```
+
+Each event has a fixed operation, reason and result. The helper excludes raw errors, URLs, paths, credentials and vault contents. `recovered` means the retried request succeeded. Check **Copies match** and its timestamp to confirm the whole comparison.
 
 ## Keyring access and recovery in 0.3.0
 

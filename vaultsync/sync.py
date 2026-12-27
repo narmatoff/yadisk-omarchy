@@ -8,6 +8,7 @@ import time
 from . import ACCESS_ERRORS, Problem
 from .access import private
 from .keyring import keyring_session
+from .network import NetworkError, network_check
 from .retry import Retry
 from .domain import Action, after_merge, decide
 from .files import Archive, atomic, digest, exclusive, read_json, read_vault, vault_folder, write_json
@@ -92,6 +93,7 @@ class Sync:
                 self.previous = read_json(self.status).get('code')
             except (OSError, ValueError, Problem):
                 self.previous = None
+            network_reason = None
             try:
                 self.h = History.load(self.history, self.identity)
                 if command == 'sync' and not self.h.paused:
@@ -102,7 +104,7 @@ class Sync:
                             self.publish(pending['code'], pending['retry_at'])
                         return pending['code']
                 try:
-                    with keyring_session():
+                    with keyring_session(), network_check():
                         code = self.execute(command)
                 except CloudChanged as change:
                     local = read_vault(self.local)
@@ -114,6 +116,8 @@ class Sync:
                     code = self.conflict(local, change.version)
             except Problem as e:
                 code = str(e)
+                if isinstance(e, NetworkError):
+                    network_reason = e.reason
             except (OSError, ValueError):
                 code = 'io'
             retry_at = None
@@ -121,14 +125,16 @@ class Sync:
                 retry_at = self.retry.failed(code)
             elif code in ('ok', 'waiting', 'changed', 'offline', 'conflict', 'missing', 'paused'):
                 self.retry.clear()
-            self.publish(code, retry_at)
+            self.publish(code, retry_at, network_reason)
             return code
 
-    def publish(self, code, retry_at=None):
+    def publish(self, code, retry_at=None, network_reason=None):
         summary = dict(code=code, last=self.h.last, paused=self.h.paused,
                        conflict=bool(self.h.pair), missing=self.h.missing)
         if retry_at is not None:
             summary['retry_at'] = retry_at
+        if network_reason is not None:
+            summary['network_reason'] = network_reason
         if self.trial is not None:
             summary['demo'] = self.trial
         write_json(self.status, summary)
