@@ -6,9 +6,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from vaultsync import cli
 from vaultsync.access import Problem
 from vaultsync.disk import remote_path
-from vaultsync.files import atomic, digest, exclusive, read_json, read_vault, validate
+from vaultsync.files import atomic, digest, exclusive, read_json, read_vault, validate, write_json
+from vaultsync.keyring import keyring_session
 from vaultsync.sync import Sync, editor_open
 from vaultsync.trial import keepass
 
@@ -77,6 +79,42 @@ class Suite(unittest.TestCase):
         self.disk.data = None
         self.assertEqual(self.engine.run('init'), 'missing')
         self.assertFalse(self.file.exists())
+
+    def test_trial_can_finish_setup_after_access_loss_during_readback(self):
+        profile = self.dir / 'profile.json'
+        write_json(profile, dict(trial='a' * 16))
+        with (patch.multiple(cli, PROFILE=profile, ACCOUNT=profile, CONFIG=self.dir,
+                             STATE=self.engine.root, STATUS=self.engine.status),
+              patch.object(cli, 'trial_binding'), patch.object(cli, 'load_trial', return_value=self.engine),
+              patch.object(cli, 'control') as control, patch.object(cli, 'create_trial') as create):
+            with patch.object(self.disk, 'read', side_effect=[self.a, self.a, Problem('keyring_unavailable')]):
+                self.assertEqual(cli.setup(), 'keyring_unavailable')
+            self.assertEqual(read_vault(self.file), self.a)
+            self.assertFalse(self.engine.history.exists())
+            control.assert_not_called()
+            self.assertEqual(cli.status()['code'], 'ready')
+            self.assertEqual(cli.setup(), 'ok')
+            control.assert_called_once_with('enable', '--now', *cli.UNITS)
+            create.assert_not_called()
+            self.assertFalse(self.engine.retry.path.exists())
+            self.assertEqual(self.disk.count, 0)
+
+    def test_keyring_lost_during_final_editor_check(self):
+        self.start()
+        self.disk.data = self.b
+        previous = read_json(self.engine.history)
+
+        def editor_check():
+            if self.engine.opened.call_count == 2:
+                with keyring_session() as keys:
+                    keys._invalidate()
+            return False
+
+        with patch.object(self.engine, 'opened', side_effect=editor_check):
+            self.assertEqual(self.engine.run(), 'keyring_unavailable')
+        self.assertEqual(read_vault(self.file), self.a)
+        self.assertEqual(read_json(self.engine.history), previous)
+        self.assertFalse(list(self.dir.glob('.staged-*')))
 
     def test_first_diverged(self):
         atomic(self.file, self.b)
@@ -254,6 +292,27 @@ class Suite(unittest.TestCase):
             self.assertEqual(read_json(self.engine.history)['base'], digest(self.a))
         self.assertEqual(self.restart().run(), 'ok')
         self.assertEqual(self.disk.count, 1)
+
+    def test_keyring_loss_and_another_save_during_upload(self):
+        self.start()
+        atomic(self.file, self.b)
+        original = self.disk.write
+
+        def save_again(data, **options):
+            observed = original(data, **options)
+            atomic(self.file, self.c)
+            with keyring_session() as keys:
+                keys._invalidate()
+            return observed
+
+        with patch.object(self.disk, 'write', side_effect=save_again):
+            self.assertEqual(self.engine.run(), 'keyring_unavailable')
+        self.assertEqual(read_json(self.engine.history)['base'], digest(self.a))
+        self.engine.request_retry()
+        self.assertEqual(self.restart().run(), 'conflict')
+        self.assertEqual(self.disk.count, 1)
+        self.assertEqual(read_vault(self.file), self.c)
+        self.assertEqual(self.disk.data, self.b)
 
     def test_network_before_upload(self):
         self.start()

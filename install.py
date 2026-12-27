@@ -21,7 +21,10 @@ LIB = HOME / '.local/lib' / NAME
 BIN = HOME / '.local/bin' / NAME
 RECEIPT = HOME / '.local/state' / NAME / 'installed.json'
 VERSION = RECEIPT.with_name('helper-version')
-ENTRY = '\n  "yadisk-omarchy": {"icon":"󱇟","label":"KeePassXC · Яндекс Диск","aliases":["yadisk","keepassxc-sync"],"action":"$HOME/.local/bin/yadisk-omarchy menu"}'
+LEGACY_ENTRY = '\n  "yadisk-omarchy": {"icon":"󱇟","label":"KeePassXC · Яндекс Диск","aliases":["yadisk","keepassxc-sync"],"action":"$HOME/.local/bin/yadisk-omarchy menu"}'
+# Match the desktop ID so Omarchy merges the search result with the app.
+# Keep the action for direct launches via "omarchy menu summon <alias>".
+ENTRY = '\n  "apps.yadisk-omarchy": {"icon":"󱇟","label":"KeePassXC · Яндекс Диск","aliases":["yadisk","keepassxc-sync","yadisk-omarchy"],"action":"$HOME/.local/bin/yadisk-omarchy menu"}'
 AUTO = [NAME + '.timer', NAME + '.path']
 JSONC_GAP = re.compile(r'(?:\s|//[^\r\n]*|/\*.*?\*/)*', re.S)
 
@@ -30,13 +33,19 @@ def invoke(*args):
     subprocess.run(args, check=True)
 
 
+def drop_entry(text, entry):
+    return text.replace(entry + ',' if entry + ',' in text else entry, '', 1)
+
+
 def menu_text(original, remove):
-    if ENTRY in original:
-        if not remove:
-            return original
-        return original.replace(ENTRY + ',', '', 1) if ENTRY + ',' in original else original.replace(ENTRY, '', 1)
     if remove:
-        return original
+        return drop_entry(drop_entry(original, LEGACY_ENTRY), ENTRY)
+    if ENTRY in original:
+        return drop_entry(original, LEGACY_ENTRY)
+    if '"apps.yadisk-omarchy"' in original:
+        raise SystemExit('Проверьте omarchy-menu.jsonc. Файл оставлен без изменений.')
+    if LEGACY_ENTRY in original:
+        return original.replace(LEGACY_ENTRY, ENTRY, 1)
     # Keep comments and user formatting intact, including comments before the root.
     start = JSONC_GAP.match(original).end()
     if '"yadisk-omarchy"' in original or original[start:start+1] != '{':
@@ -59,6 +68,8 @@ def replace(path, content, mode=0o600):
 
 def sources():
     yield SRC / NAME, BIN
+    yield SRC / (NAME + '.svg'), HOME / '.local/share/icons/hicolor/scalable/apps' / (NAME + '.svg')
+    yield SRC / (NAME + '.desktop'), HOME / '.local/share/applications' / (NAME + '.desktop')
     for src in sorted((SRC / 'vaultsync').glob('*.py')):
         yield src, LIB / 'vaultsync' / src.name
     for src in (SRC / 'systemd').glob(NAME + '.*'):
@@ -84,10 +95,15 @@ def main(args):
         raise SystemExit('python3 install.py [--remove | --activate]')
     remove = args == ['--remove']
     if not remove:
-        required = ['keepassxc', 'keepassxc-cli', 'secret-tool', 'pgrep', 'systemctl', 'omarchy']
+        required = ['keepassxc', 'keepassxc-cli', 'cat', 'pgrep', 'systemctl', 'omarchy']
         missing = [name for name in required if not os.access('/usr/bin/' + name, os.X_OK)]
         if not any(os.access(p, os.X_OK) for p in [Path('/usr/bin/rclone'), HOME / '.local/bin/rclone']):
             missing.append('rclone')
+        probe = subprocess.run(['/usr/bin/python3', '-IB', '-c',
+                                'import gi; gi.require_version("Secret", "1"); from gi.repository import Gio, Secret'],
+                               capture_output=True, timeout=10)
+        if probe.returncode:
+            missing.append('python-gobject + libsecret (Secret-1.typelib)')
         if missing:
             raise SystemExit('Missing dependencies — ' + ', '.join(missing))
     known = json.loads(RECEIPT.read_bytes()) if RECEIPT.exists() else {}

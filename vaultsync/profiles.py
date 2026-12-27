@@ -22,7 +22,7 @@ def connection(key):
     if key == DEFAULT:
         return ACCOUNT
     if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key):
-        raise Problem('auth')
+        raise Problem('config_error')
     return ACCOUNTS / (key + '.conf')
 
 

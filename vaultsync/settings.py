@@ -99,6 +99,7 @@ def activate(p, active, engine, local, remote):
         engine.save()
         write_json(PROFILE, p)
         update_watch(p)
+        engine.retry.clear()
         engine.publish(code)
     except Exception:
         # Keep any new non-overwriting copy and snapshots for recovery.

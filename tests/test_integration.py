@@ -37,26 +37,29 @@ class Integrations(unittest.TestCase):
         atomic(cloud, read_vault(self.local))
         config = self.root / 'profile.conf'
         config.touch(mode=0o600)
-        key = self.root / 'pass'
-        atomic(key, secrets.token_urlsafe(32).encode())
-        password_command = '/usr/bin/cat ' + str(key)
+        key = secrets.token_urlsafe(32).encode()
+        lookup = self.enterContext(patch('vaultsync.keyring.KeyringSession.read',
+                                         side_effect=lambda attrs: bytearray(key)))
         old = os.getcwd()
         self.addCleanup(os.chdir, old)
         os.chdir(self.root)
         for cmd in (['config', 'encryption', 'set'],
                     ['config', 'create', 'ya', 'local', '--no-output']):
-            self.assertEqual(run_rclone(config, cmd, lookup=password_command).returncode, 0)
+            self.assertEqual(run_rclone(config, cmd).returncode, 0)
         check_config(config)
         self.assertNotIn(b'type = local', config.read_bytes())
-        disk = Disk('Диск/Учебная база.kdbx', config, password_command)
+        disk = Disk('Диск/Учебная база.kdbx', config)
         # The real plugin refuses non-Yandex backends. Use local only for this fixture.
         self.assertRaisesRegex(Problem, 'unsafe', disk.require_yandex)
         disk.require_yandex = lambda: None
         sync = Sync(self.root / 'state', self.local, disk, opened=lambda: False)
         self.assertEqual(sync.run('init'), 'ok')
         keepass(self.password, 'add', '-q', '-g', self.local, 'alpha')
-        with patch.dict(os.environ, {'RCLONE_DRY_RUN': 'true', 'RCLONE_CONFIG_YA_TYPE': 'invalid'}):
+        lookup.reset_mock()
+        with patch.dict(os.environ, {'RCLONE_DRY_RUN': 'true', 'RCLONE_CONFIG_YA_TYPE': 'invalid',
+                                     '_RCLONE_CONFIG_KEY_FILE': str(control)}):
             self.assertEqual(sync.run(), 'ok')
+        lookup.assert_called_once()
         self.assertEqual(cloud.read_bytes(), self.local.read_bytes())
         keepass(self.password, 'add', '-q', '-g', cloud, 'beta')
         self.assertEqual(sync.run(), 'ok')
@@ -76,11 +79,11 @@ class Integrations(unittest.TestCase):
         sync.archive.restore(pair / 'local.kdbx', restored)
         self.assertIn(b'left', keepass(self.password, 'ls', '-q', restored))
         self.assertEqual(sync.run('resume'), 'ok')
-        atomic(key, secrets.token_urlsafe(32).encode())
+        key = secrets.token_urlsafe(32).encode()
         previous = cloud.read_bytes()
-        self.assertEqual(sync.run(), 'auth')
+        self.assertEqual(sync.run(), 'config_error')
         self.assertEqual(cloud.read_bytes(), previous)
-        self.assertNotIn(key.read_bytes(), sync.status.read_bytes())
+        self.assertFalse(key in sync.status.read_bytes())
 
     def test_running_keepassxc(self):
         # A private bus and test-only config avoid sending anything to the user's instance.
@@ -159,19 +162,23 @@ class Integrations(unittest.TestCase):
         self.assertIn(b'two', keepass(self.password, 'ls', '-q', pair / 'local.kdbx').splitlines())
 
     def test_locked_keyring(self):
-        with patch('vaultsync.disk.check_keyring', side_effect=Problem('auth')), \
-                patch('vaultsync.disk.run_rclone') as rclone:
-            with self.assertRaisesRegex(Problem, 'auth'):
-                Disk('test.kdbx', self.root / 'unused').read()
+        with (patch('vaultsync.disk.check_config'),
+              patch('vaultsync.keyring.KeyringSession.read', side_effect=Problem('keyring_locked')),
+              patch('vaultsync.access.subprocess.run') as rclone):
+            with self.assertRaisesRegex(Problem, 'keyring_locked'):
+                Disk('test.kdbx', self.local).read()
             rclone.assert_not_called()
 
     def test_http_auth_and_quota(self):
         for error, code in [(b'401 Unauthorized', 'auth'), (b'403 Forbidden', 'auth'),
+                            (b'oauth2: invalid_grant', 'auth'), (b"couldn't fetch token", 'auth'),
+                            (b'GET /download?token=540153: i/o timeout', 'offline'),
+                            (b'ya:token-list/34032.kdbx: connection refused', 'offline'),
                             (b'507 quota', 'io'), (b'network unavailable', 'offline')]:
             response = subprocess.CompletedProcess([], 1, b'', error)
             with patch('vaultsync.disk.check_config'), patch('vaultsync.disk.run_rclone', return_value=response):
                 with self.assertRaisesRegex(Problem, code):
-                    Disk('test.kdbx', self.local, '/bin/false').read()
+                    Disk('test.kdbx', self.local).read()
 
     def test_menu_reversible(self):
         for src in ['{}', '{\n  // Example\n}', '{"vpn":{"action":"vpn"}}',
@@ -180,7 +187,8 @@ class Integrations(unittest.TestCase):
             self.assertEqual(install.menu_text(added, False), added)
             self.assertEqual(install.menu_text(added, True), src)
             if '//' not in src:
-                self.assertIn(install.NAME, json.loads(added))
+                self.assertIn('apps.' + install.NAME, json.loads(added))
+                self.assertNotIn(install.NAME, json.loads(added))
 
     def test_catalogs_match(self):
         lang = Path(__file__).resolve().parents[1] / 'i18n'

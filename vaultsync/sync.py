@@ -5,7 +5,10 @@ import re
 import subprocess
 import time
 
-from .access import Problem, private
+from . import ACCESS_ERRORS, Problem
+from .access import private
+from .keyring import keyring_session
+from .retry import Retry
 from .domain import Action, after_merge, decide
 from .files import Archive, atomic, digest, exclusive, read_json, read_vault, vault_folder, write_json
 from .upload import CloudChanged
@@ -57,6 +60,7 @@ class Sync:
         self.disk = disk
         self.archive = Archive(root)
         self.identity = digest((str(local) + '\0' + disk.remote).encode())
+        self.retry = Retry(root)
         self.history = root / 'state.json'
         self.shared = shared or root
         self.binding = binding
@@ -72,6 +76,14 @@ class Sync:
         if self.binding and read_json(self.binding[0]) != self.binding[1]:
             raise Problem('changed')
 
+    def request_retry(self):
+        # The timer, path watcher and manual checks share the same sandboxed
+        # systemd unit. Expire only this profile's delay, keeping the count.
+        if os.path.lexists(self.retry.path):
+            with exclusive(self.shared, wait=True):
+                self.check_binding()
+                self.retry.allow_now()
+
     def run(self, command='sync'):
         with exclusive(self.shared, wait=command == 'pause'):
             self.check_binding()
@@ -82,8 +94,16 @@ class Sync:
                 self.previous = None
             try:
                 self.h = History.load(self.history, self.identity)
+                if command == 'sync' and not self.h.paused:
+                    pending = self.retry.waiting()
+                    if pending and (os.path.lexists(self.archive.upload)
+                                    or not (self.h.missing or self.h.pair)):
+                        if self.previous != pending['code']:
+                            self.publish(pending['code'], pending['retry_at'])
+                        return pending['code']
                 try:
-                    code = self.execute(command)
+                    with keyring_session():
+                        code = self.execute(command)
                 except CloudChanged as change:
                     local = read_vault(self.local)
                     if local is None:
@@ -96,12 +116,19 @@ class Sync:
                 code = str(e)
             except (OSError, ValueError):
                 code = 'io'
-            self.publish(code)
+            retry_at = None
+            if code in ACCESS_ERRORS:
+                retry_at = self.retry.failed(code)
+            elif code in ('ok', 'waiting', 'changed', 'offline', 'conflict', 'missing', 'paused'):
+                self.retry.clear()
+            self.publish(code, retry_at)
             return code
 
-    def publish(self, code):
+    def publish(self, code, retry_at=None):
         summary = dict(code=code, last=self.h.last, paused=self.h.paused,
                        conflict=bool(self.h.pair), missing=self.h.missing)
+        if retry_at is not None:
+            summary['retry_at'] = retry_at
         if self.trial is not None:
             summary['demo'] = self.trial
         write_json(self.status, summary)
@@ -195,6 +222,8 @@ class Sync:
                     raise Problem('changed')
                 if read_vault(self.local) != local:
                     raise Problem('changed')
+                with keyring_session() as session:
+                    session.check()
             atomic(self.local, remote, create=action is Action.CREATE, check=guard, vault=True)
             expected = remote
             observed = self.disk.read()
@@ -205,6 +234,8 @@ class Sync:
             # A further local save during an upload is safe to retry only when
             # the cloud holds exactly the snapshot we just sent.
             if outgoing and observed == expected and current is not None and not h.pair:
+                with keyring_session() as session:
+                    session.check()
                 h.base = digest(expected)
                 self.save()
             raise Problem('changed')
@@ -217,6 +248,8 @@ class Sync:
         return 'conflict'
 
     def common(self, version):
+        with keyring_session() as session:
+            session.check()
         self.h = History(self.identity, base=version, last=int(time.time()))
         self.save()
         self.archive.pending.unlink(missing_ok=True)

@@ -6,12 +6,14 @@ import subprocess
 import sys
 import time
 
-from .access import ACCOUNT, APP, BIN, STATE, Problem, authorize, private
+from . import ACCESS_ERRORS
+from .keyring import DEMO_KEY, keyring_session
+from .access import ACCOUNT, APP, BIN, CONFIG, STATE, Problem, authorize, private
 from .profiles import current, engine_for, trial_binding
 from .settings import communicate, control
 from .files import exclusive, read_json, read_vault, write_json
 from .sync import History
-from .trial import DEMO_KEY, PROFILE, create_trial
+from .trial import PROFILE, create_trial
 
 LANG = 'ru' if os.getenv('LANG', '').startswith('ru') else 'en'
 TEXT = json.loads((Path(__file__).resolve().parent.parent / 'i18n' / (LANG+'.json')).read_text())
@@ -44,12 +46,15 @@ def load_trial():
     return engine_for(trial_binding(read_json(PROFILE)), notify)
 
 
+@keyring_session()
 def setup():
     with exclusive(STATE):
         if PROFILE.exists():
             trial_binding(read_json(PROFILE))
-        if not ACCOUNT.exists():
-            authorize()
+        # Account creation in the settings panel takes the same lock.
+        with exclusive(private(CONFIG)):
+            if not ACCOUNT.exists():
+                authorize()
         if not PROFILE.exists():
             create_trial()
     # A failed first download must be retryable from the panel. Keep automatic
@@ -58,8 +63,13 @@ def setup():
     code = engine.run('init')
     if code == 'ok':
         control('enable', '--now', *UNITS)
-    elif code in ('waiting', 'offline', 'auth', 'io', 'changed') and not engine.local.exists():
-        write_json(STATUS, dict(code='ready', last=0))
+    elif code in ACCESS_ERRORS or code in ('waiting', 'offline', 'io', 'changed'):
+        # The copy may already exist when its readback fails. Only setup
+        # enables the timer and watcher after the first confirmed comparison.
+        with exclusive(STATE, wait=True):
+            engine.check_binding()
+            if not os.path.lexists(engine.history):
+                write_json(STATUS, dict(code='ready', last=0))
     return code
 
 
@@ -76,6 +86,11 @@ def menu():
         actions = ['resume', 'local', 'backups']
     else:
         actions = ['open', 'sync', 'pause', 'backups']
+    if code in ACCESS_ERRORS:
+        actions = [a for a in actions if a != 'sync']
+        actions.insert(0, 'retry')
+        if 'local' not in actions:
+            actions.insert(1, 'local')
     actions.append('settings')
     demo = 'trial' in (current() or {})
     if code != 'ready' and demo:
@@ -87,13 +102,14 @@ def demo_key():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise Problem('unsafe')
     token = trial_binding(read_json(PROFILE))['trial']
-    key = subprocess.run(['/usr/bin/secret-tool', 'lookup', *DEMO_KEY, 'trial', token],
-                         capture_output=True, timeout=15, check=True).stdout.strip()
+    with keyring_session() as session:
+        key = session.read(dict(DEMO_KEY, trial=token))
     print('\033[?1049h\033[2J\033[H' + TEXT['demo'] + '\n')
     try:
         print(key.decode(), flush=True)
         input('\nEnter')
     finally:
+        key[:] = b'\0' * len(key)
         print('\033[?1049l', end='', flush=True)
 
 
@@ -128,14 +144,15 @@ def run(action):
         # Domain errors are reported through status.json and notifications.
         # A failed unit indicates that the worker itself could not run.
         return 0
-    if action in ('open', 'sync'):
+    if action in ('open', 'sync', 'retry'):
+        engine.request_retry()
         # Waiting for a checked publish can take the full six-minute unit timeout.
         control('start', ENGINE, timeout=390)
         code = status()['code']
-        if action == 'sync':
+        if action != 'open':
             return int(code != 'ok')
         if code != 'ok':
-            if code not in ('offline', 'auth'):
+            if code != 'offline' and code not in ACCESS_ERRORS:
                 notify(code)
                 return 1
             if choose(TEXT['offlineAsk'], ['cancel', 'local']) != 'local':

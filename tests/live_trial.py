@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
 import time
 
@@ -10,7 +9,8 @@ from vaultsync.access import DATA, STATE
 from vaultsync.disk import Disk
 from vaultsync.files import atomic, read_json, read_vault
 from vaultsync.sync import Sync, editor_open
-from vaultsync.trial import DEMO_KEY, PROFILE, keepass
+from vaultsync.keyring import DEMO_KEY, keyring_session
+from vaultsync.trial import PROFILE, keepass
 
 
 def require(valid):
@@ -28,8 +28,8 @@ def run():
     require(p['local'] == str(local) and p['remote'] == folder + '/Учебная база.kdbx')
     require(not editor_open())
     seed = DATA / 'trials' / token / 'initial.kdbx'
-    password = subprocess.run(['/usr/bin/secret-tool', 'lookup', *DEMO_KEY, 'trial', token],
-                              check=True, capture_output=True, timeout=10).stdout.strip()
+    with keyring_session() as session:
+        password = session.read(dict(DEMO_KEY, trial=token))
     require(password and read_vault(local) == read_vault(seed))
     disk = Disk(p['remote'])
     engine = Sync(STATE, local, disk)

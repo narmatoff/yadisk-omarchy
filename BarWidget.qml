@@ -17,8 +17,10 @@ Panel {
   readonly property var popupTheme: Commons.Color.popups
   readonly property var typeStyle: Style.font
   readonly property var spacingStyle: Style.spacing
+  readonly property var accessErrors: ["keyring_locked", "keyring_unavailable", "keyring_missing",
+    "keyring_ambiguous", "config_error", "auth"]
   readonly property var known: ["ready", "ok", "checking", "conflict", "waiting", "paused",
-    "offline", "auth", "unsafe", "folder_error", "missing", "invalid", "changed", "contended", "busy", "io", "no_merge", "demo_error"]
+    "offline", "unsafe", "folder_error", "missing", "invalid", "changed", "contended", "busy", "io", "no_merge", "demo_error"].concat(accessErrors)
   readonly property var snapshot: {
     try {
       if (summary.text.length > 1024) return {}
@@ -26,19 +28,29 @@ Panel {
       return item && known.includes(item.code) ? item : {}
     } catch (_) { return {} }
   }
-  readonly property bool installed: helperVersion.text.trim() === "0.2.2"
+  readonly property bool installed: helperVersion.text.trim() === "0.3.0"
   property bool installError: false
   readonly property string code: !installed ? "ready" : snapshot.code || "ready"
+  readonly property bool accessFailed: accessErrors.includes(code)
+  readonly property string nextCheck: accessFailed && Number.isSafeInteger(snapshot.retry_at)
+    && snapshot.retry_at > 0 && snapshot.retry_at < 4102444800
+    ? Qt.locale(Commons.I18n.formatLocale).toString(new Date(snapshot.retry_at * 1000), "HH:mm:ss") : ""
   readonly property bool conflict: snapshot.conflict === true || code === "conflict"
   readonly property bool stopped: snapshot.paused === true || snapshot.missing === true
   readonly property bool warning: conflict || !["checking", "ok", "ready", "paused", "waiting"].includes(code)
   readonly property string when: Number.isSafeInteger(snapshot.last) && snapshot.last > 0 && snapshot.last < 4102444800
-    ? Qt.formatDateTime(new Date(snapshot.last * 1000), "dd.MM · HH:mm") : strings.t("never")
+    ? Qt.locale(Commons.I18n.formatLocale).toString(new Date(snapshot.last * 1000), "dd.MM · HH:mm") : strings.t("never")
   readonly property var actions: {
     if (!installed) return installer.running ? [] : ["install"]
     if (code === "ready") return ["settings", "setup"]
     const options = conflict ? ["local", "copies", "merge", "backups"]
       : stopped ? ["resume", "local", "backups"] : ["open", "sync", "pause", "backups"]
+    if (accessFailed) {
+      const automatic = options.indexOf("sync")
+      if (automatic >= 0) options.splice(automatic, 1)
+      options.unshift("retry")
+      if (!options.includes("local")) options.splice(1, 0, "local")
+    }
     options.push("settings")
     if (snapshot.demo !== false) options.push("demo_key")
     return options
@@ -102,7 +114,7 @@ Panel {
     tooltipText: strings.t("title") + "\n" + strings.t(root.code) + " · " + root.when
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) root.toggle()
-      else if (mouseButton === Qt.RightButton) root.dispatch("sync")
+      else if (mouseButton === Qt.RightButton) root.dispatch(root.accessFailed ? "retry" : "sync")
     }
   }
 
@@ -188,6 +200,14 @@ Panel {
             Label {
               visible: root.conflict || root.code === "waiting"
               text: strings.t(root.conflict ? "mergeHint" : "waitHint")
+            }
+            Label {
+              visible: root.code === "keyring_locked"
+              text: strings.t("unlockHint")
+            }
+            Label {
+              visible: !!root.nextCheck
+              text: strings.t("nextCheck").arg(root.nextCheck)
             }
           }
           Rectangle {

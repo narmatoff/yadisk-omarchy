@@ -2,8 +2,10 @@
 import hashlib
 import json
 from pathlib import PurePosixPath
+import re
 
-from .access import ACCOUNT, LOOKUP, Problem, check_config, check_keyring, run_rclone
+from .access import ACCOUNT, Problem, check_config, run_rclone
+from .keyring import keyring_session
 from .files import LIMIT, validate
 from .upload import Upload
 
@@ -17,30 +19,33 @@ def remote_path(name):
 
 
 class Disk:
-    def __init__(self, remote, config=ACCOUNT, lookup=LOOKUP):
+    def __init__(self, remote, config=ACCOUNT):
         self.remote = remote_path(remote)
         self.config = config
-        self.lookup = lookup
 
     def run(self, args, data=b'', *, allow_missing=False, stdout_limit=None):
-        if self.lookup == LOOKUP:
-            check_keyring()
         if not self.config.exists():
-            raise Problem('auth')
+            raise Problem('config_error')
         check_config(self.config)
-        res = run_rclone(self.config, args, data=data, lookup=self.lookup, stdout_limit=stdout_limit)
+        res = run_rclone(self.config, args, data=data, stdout_limit=stdout_limit)
         if res.returncode == 0:
             return res.stdout
         err = res.stderr.lower()
-        if any(word in err for word in (b'401', b'403', b'unauthorized', b'forbidden',
-                                       b'token', b'password', b'authenticat', b'decrypt',
-                                       b'permission denied', b'config file')):
+        if any(word in err for word in (b'password-command', b'config password', b'decrypt',
+                                       b'configuration encryption', b'config file')):
+            raise Problem('config_error')
+        # Identifiers and download URLs may contain digits or "token" even
+        # when the only error was a network timeout.
+        if (re.search(rb'\b(?:401|403)\b', err)
+                or any(word in err for word in (b'unauthorized', b'forbidden', b'authenticat',
+                                                b'permission denied', b'invalid_grant', b'invalid_token',
+                                                b'invalid token', b'token expired', b'fetch token'))):
             raise Problem('auth')
         if allow_missing and res.returncode in (3, 4):
             return None
-        if any(word in err for word in (b'409', b'conflict', b'locked', b'423')):
+        if re.search(rb'\b(?:409|423)\b', err) or b'conflict' in err or b'locked' in err:
             raise Problem('contended')
-        if any(word in err for word in (b'quota', b'507', b'no space')):
+        if re.search(rb'\b507\b', err) or b'quota' in err or b'no space' in err:
             raise Problem('io')
         raise Problem('offline')
 
@@ -56,6 +61,7 @@ class Disk:
             raise Problem('invalid')
         return meta
 
+    @keyring_session()
     def read(self, path=None):
         path = self.remote if path is None else path
         meta = self.info(path)
@@ -102,10 +108,12 @@ class Disk:
             raise Problem('unsafe')
         self.run(['deletefile', 'ya:' + path, '--yandex-hard-delete=false'])
 
+    @keyring_session()
     def write(self, data, *, expected, archive):
         self.require_yandex()
         return Upload(self, archive).commit(data, expected)
 
+    @keyring_session()
     def recover(self, archive):
         self.require_yandex()
         Upload(self, archive).recover()

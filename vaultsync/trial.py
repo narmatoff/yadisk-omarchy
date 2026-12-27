@@ -5,12 +5,12 @@ import secrets
 import subprocess
 from uuid import uuid4
 
-from .access import APP, CONFIG, DATA, Problem, private
+from .access import CONFIG, DATA, Problem, private
 from .disk import Disk
+from .keyring import DEMO_KEY, keyring_session
 from .files import read_vault, write_json
 
 PROFILE = CONFIG / 'profile.json'
-DEMO_KEY = ['service', APP, 'purpose', 'demo-only']
 
 
 def keepass(password, *args, repeat=1):
@@ -21,6 +21,7 @@ def keepass(password, *args, repeat=1):
     return result.stdout
 
 
+@keyring_session()
 def create_trial():
     if os.path.lexists(PROFILE):
         raise Problem('unsafe')
@@ -34,9 +35,8 @@ def create_trial():
         raise Problem('unsafe')
     seed = private(DATA / 'trials' / token) / 'initial.kdbx'
     password = secrets.token_urlsafe(24).encode()
-    subprocess.run(['/usr/bin/secret-tool', 'store', '--label=Omarchy · KeePassXC Demo',
-                    *DEMO_KEY, 'trial', token],
-                   input=password, check=True, timeout=30, capture_output=True)
+    with keyring_session() as session:
+        session.create(dict(DEMO_KEY, trial=token), 'Omarchy · KeePassXC Demo', password)
     keepass(password, 'db-create', '-q', '-p', '-t', '100', seed, repeat=2)
     keepass(password, 'add', '-q', '-g', seed, 'Demo')
     control = seed.with_name('control.txt')

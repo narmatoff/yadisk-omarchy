@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KeePassXC · Яндекс Диск
+Exec=yadisk-omarchy menu
+Icon=yadisk-omarchy
+Terminal=false
+Categories=Utility;
+Keywords=yadisk;keepassxc-sync;

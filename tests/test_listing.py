@@ -13,6 +13,10 @@ from vaultsync.disk import Disk
 
 
 class ListingLimits(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('vaultsync.keyring.KeyringSession.read',
+                                side_effect=lambda attrs: bytearray(b'synthetic')))
+
     def run_child(self, script, limit=4096, timeout=3):
         return bounded_output([sys.executable, '-I', '-c', script], os.environ, timeout, limit)
 
@@ -52,7 +56,7 @@ class ListingLimits(unittest.TestCase):
                              'for _ in range(256): os.write(1,b"x"*65536)\n'
                              'os.write(1,b"!"); time.sleep(30)\n')
             child.chmod(0o700)
-            with (patch('vaultsync.access.RCLONE', child), patch('vaultsync.disk.check_keyring'),
+            with (patch('vaultsync.access.RCLONE', child),
                   patch('vaultsync.disk.check_config'), patch.object(profiles, 'ACCOUNT', child),
                   patch('vaultsync.profiles.json.loads', side_effect=AssertionError('unbounded parse')),
                   self.assertRaisesRegex(Problem, '^too_many$')):
@@ -65,4 +69,4 @@ class ListingLimits(unittest.TestCase):
             child.chmod(0o700)
             with (patch('vaultsync.access.RCLONE', child), patch('vaultsync.disk.check_config'),
                   self.assertRaisesRegex(Problem, '^auth$')):
-                Disk('Demo.kdbx', child, '/bin/false').run(['lsjson'], stdout_limit=1024)
+                Disk('Demo.kdbx', child).run(['lsjson'], stdout_limit=1024)

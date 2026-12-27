@@ -366,6 +366,7 @@ FocusScope {
         ? "reading" : form.request.op === "apply" ? "applying" : "checking")
     }
     Note { visible: !!form.problem; color: Commons.Color.urgent; text: tr.t(form.problem) }
+    Note { visible: form.problem === "keyring_locked"; text: tr.t("unlockHint") }
     Column {
       visible: form.page === "form" && !form.busy
       width: parent.width

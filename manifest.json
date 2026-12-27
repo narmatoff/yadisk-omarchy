@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "narmatoff.yadisk",
   "name": "KeePassXC · Yandex Disk",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "author": "narmatoff",
   "description": "Check and sync one KeePassXC vault with Yandex Disk. Select an account, KDBX and local folder.",
   "kinds": ["bar-widget"],

@@ -4,7 +4,7 @@ from pathlib import PurePosixPath
 import re
 from uuid import uuid4
 
-from .access import Problem
+from . import ACCESS_ERRORS, Problem
 from .files import digest, flush_dir, read_json, validate, write_json
 
 
@@ -68,6 +68,9 @@ class Upload:
             self.finish()
             return observed
         except (Problem, OSError, ValueError) as error:
+            if isinstance(error, Problem) and str(error) in ACCESS_ERRORS:
+                # Recovery needs valid access. Never replay a write on a new owner.
+                raise
             if os.path.lexists(self.journal):
                 self.recover()
             if isinstance(error, Problem) and str(error) == 'contended':

@@ -16,6 +16,10 @@ conflicts/
 profile.json
 state.json
 status.json
+retry.json
+upload.json
+installed.json
+trial.json
 *.env
 *.[kK][eE][yY]*
 *.backup
